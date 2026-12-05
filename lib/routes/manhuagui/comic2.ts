@@ -3,7 +3,7 @@ import LZString from 'lz-string';
 
 import type { Route } from '@/types';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
+import { parseDate } from '@/utils/time';
 
 import { decodeOriginalBody } from './decode-utils';
 // import playwright from '@/utils/playwright';
@@ -14,12 +14,12 @@ let originalBaseUrl = '';
 interface ChapterItem {
     link: string;
     title: string;
-    pub_date: Date;
+    pub_date: Temporal.Instant;
     num: string;
     category: string;
 }
 
-const getChapters = ($, pubDate: Date) => {
+const getChapters = ($, pubDate: Temporal.Instant) => {
     let time_mark = 100;
     // 用于一次更新多个新章节的排序
     let new_time_mark = 0;
@@ -38,10 +38,10 @@ const getChapters = ($, pubDate: Date) => {
             for (const li of $(ul).children('li').toArray()) {
                 const a = $(li).children('a');
                 // 通过操作发布时间来对章节进行排序,如果是刚刚更新的单行本或者番外,保留最新更新时间
-                let pDate = new Date(pubDate.getTime() - time_mark++ * 1000);
+                let pDate = pubDate.subtract({ seconds: time_mark++ });
                 if (a.find('em').length > 0) {
                     // 对更新的章节也进行排序
-                    pDate = new Date(pubDate.getTime() - new_time_mark++ * 1000);
+                    pDate = pubDate.subtract({ seconds: new_time_mark++ });
                     newChapterCnt++;
                 }
                 result.push({
@@ -174,7 +174,8 @@ async function handler(ctx) {
     const pub_date_str = pubDateMatch ? pubDateMatch[0].replace(/最近[于於] \[/, '').replace('] 更新至', '') : '';
     // 为了能在闭包内访问到这个日期而不是每次需要处理这个最近更新日期
     const pubDate = parseDate(pub_date_str);
-    const { items: chapters, newChapterCnt } = getChapters($, pubDate);
+    // 上游把 parseDate 改为返回 Temporal.Instant，这里直接沿用
+    const { items: chapters, newChapterCnt } = getChapters($, pubDate ?? Temporal.Now.instant());
     const genResult = (chapter) => ({
         link: chapter.link.replace(strProxyAddr, ''),
         title: chapter.title,

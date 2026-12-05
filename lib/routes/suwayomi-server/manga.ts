@@ -1,10 +1,9 @@
-import dayjs from 'dayjs';
-
 import { config } from '@/config';
 import ConfigNotFoundError from '@/errors/types/config-not-found';
 import type { DataItem, Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
+import { formatDate, toInstant } from '@/utils/time';
 
 export const route: Route = {
     path: '/manga/:id',
@@ -77,11 +76,12 @@ async function handler(ctx) {
         const items: DataItem[] = [];
         for (const datum of data) {
             const link = `${pageUrl}/chapter/${datum.index}`;
+            const uploadedAt = toInstant(datum.uploadDate);
             items.push({
                 title: datum.name,
                 link,
                 author: sAuthor,
-                pubDate: dayjs(datum.uploadDate).format('YYYY-MM-DD HH:mm:ss'),
+                pubDate: uploadedAt ? formatDate(uploadedAt, 'YYYY-MM-DD HH:mm:ss') : undefined,
                 description: `<h1>${datum.pageCount}P </h1><a href="${link}">Suwayomi-Server </a><p></p><a href="${datum.realUrl}">${sSource} </a>`,
             });
         }

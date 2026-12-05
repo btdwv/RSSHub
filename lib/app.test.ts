@@ -1,9 +1,12 @@
+import { http, HttpResponse } from 'msw';
 import Parser from 'rss-parser';
 import undici from 'undici';
 import { describe, expect, it, vi } from 'vitest';
 
 import app from '@/app';
 import { config } from '@/config';
+import server from '@/setup.test';
+import { parseDate } from '@/utils/time';
 
 describe('index', () => {
     it('exports app entrypoint', () => {
@@ -31,7 +34,86 @@ describe('request-rewriter', () => {
     });
 });
 
+describe('route parameters', () => {
+    it('should keep a decoded path parameter inside its upstream path segment', async () => {
+        const requestedPaths: string[] = [];
+        server.use(
+            http.get('https://api.github.com/*', ({ request }) => {
+                requestedPaths.push(new URL(request.url).pathname);
+                return HttpResponse.json([]);
+            })
+        );
+
+        // Hono decodes %2F, so the route must re-encode :user before building the API URL
+        await app.request('/github/repos/..%2Fuser');
+
+        expect(requestedPaths).toEqual(['/users/..%2Fuser/repos']);
+    });
+});
+
 const parser = new Parser();
+
+it('keeps news and blog articles with their bodies and applies the requested order and limit', async () => {
+    const news = 'https://news.creaders.net/us/2026/12/03/1.html';
+    const blog = 'https://blog.creaders.net/u/1/202612/2.html';
+    const pages = new Map([
+        [
+            'https://news.creaders.net/headline/',
+            `<ul class="newslist"><li><a></a><a href="${news}">News</a><time>2026-12-03 21:00</time></li><li class="hr"></li><li><a></a><a href="null">Unavailable</a></li><li><a></a><a href="javascript:void(0);" onclick="newsnlink(2,'${blog}')">Blog</a><time>2026-12-03 22:00</time></li></ul>`,
+        ],
+        [news, '<div id="newsContent"><p>News body</p></div>'],
+        [blog, '<table><tr><td class="diary_content"><p>Blog body</p></td></tr></table>'],
+    ]);
+    server.use(...[...pages].map(([url, html]) => http.get(url, () => HttpResponse.html(html))));
+    const feed = async (query: string) => {
+        const response = await app.request(`/creaders/headline?${query}`);
+        expect(response.status).toBe(200);
+        return (await parser.parseString(await response.text())).items;
+    };
+    const expectedNews = { title: 'News', link: news, content: '<p>News body</p>' };
+    const expectedBlog = { title: 'Blog', link: blog, content: '<p>Blog body</p>' };
+    expect(await feed('sorted=false')).toMatchObject([expectedNews, expectedBlog]);
+    expect(await feed('limit=1')).toMatchObject([expectedBlog]);
+});
+
+it('loads GameKee article bodies from a protocol-relative CDN address', async () => {
+    const cdn = '//api-cdn.gamekee.com/wiki2.0/pro/50388/content/999001.json?v=1';
+    let cdnUrl = '';
+    let cdnReferer = '';
+    server.use(
+        http.get('https://www.gamekee.com/v1/index/newsList', () => HttpResponse.json({ code: 0, data: [{ id: 999001, title: 'CDN', created_at: 1_764_800_000 }] })),
+        http.get('https://www.gamekee.com/v1/content/detail/999001', () =>
+            HttpResponse.json({
+                code: 0,
+                data: { editor_type: 1, content: '', content_json: '', content_cdn: cdn, user: { username: 'gk' }, updated_at: 1_764_800_000 },
+            })
+        ),
+        http.get('https://api-cdn.gamekee.com/wiki2.0/pro/50388/content/999001.json', ({ request }) => {
+            cdnUrl = request.url;
+            cdnReferer = request.headers.get('referer') ?? '';
+            if (cdnReferer !== 'https://www.gamekee.com/') {
+                return new HttpResponse(null, { status: 567 });
+            }
+            return HttpResponse.json({ content: [{ type: 'paragraph', children: [{ text: 'CDN body' }] }] });
+        })
+    );
+    const response = await app.request('/gamekee/news?limit=1');
+    expect(response.status).toBe(200);
+    expect(cdnUrl).toBe(`https:${cdn}`);
+    expect(cdnReferer).toBe('https://www.gamekee.com/');
+    expect((await parser.parseString(await response.text())).items).toMatchObject([{ title: 'CDN', content: '<p>CDN body</p>' }]);
+});
+
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+
+const requestRoute = async (path: string, hop = 0): Promise<Response> => {
+    const response = await app.request(path);
+    const location = response.headers.get('location');
+    if (redirectStatuses.has(response.status) && location && hop < 5) {
+        return requestRoute(location, hop + 1);
+    }
+    return response;
+};
 
 process.env.ALLOW_USER_SUPPLY_UNSAFE_DOMAIN = 'true';
 
@@ -60,9 +142,9 @@ if (process.env.FULL_ROUTES_TEST) {
 async function checkRSS(response) {
     const checkDate = (date) => {
         expect(date).toEqual(expect.any(String));
-        expect(Date.parse(date)).toEqual(expect.any(Number));
-        expect(Date.now() - +new Date(date)).toBeGreaterThan(-1000 * 60 * 60 * 24 * 5);
-        expect(Date.now() - +new Date(date)).toBeLessThan(1000 * 60 * 60 * 24 * 30 * 12 * 10);
+        const age = Temporal.Now.instant().epochMilliseconds - parseDate(date)!.epochMilliseconds;
+        expect(age).toBeGreaterThan(-1000 * 60 * 60 * 24 * 5);
+        expect(age).toBeLessThan(1000 * 60 * 60 * 24 * 30 * 12 * 10);
     };
 
     const parsed = await parser.parseString(await response.text());
@@ -104,7 +186,7 @@ describe('routes', () => {
                 timeout: 60000,
             },
             async () => {
-                const response = await app.request(routes[route]);
+                const response = await requestRoute(routes[route]);
                 expect(response.status).toBe(200);
                 await checkRSS(response);
             }

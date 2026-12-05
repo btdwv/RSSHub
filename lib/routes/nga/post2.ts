@@ -2,9 +2,8 @@ import { load } from 'cheerio';
 
 import { config } from '@/config';
 import type { Route } from '@/types';
-import { parseDate } from '@/utils/parse-date';
 import playwright from '@/utils/playwright';
-import timezone from '@/utils/timezone';
+import { parseDate } from '@/utils/time';
 
 export const route: Route = {
     path: '/post2/:tid/:authorId?',
@@ -71,7 +70,7 @@ const formatContent = (str) => {
 async function handler(ctx) {
     const getPage = async (tid, authorId, pageId = 1) => {
         const link = getPageUrl(tid, authorId, pageId);
-        const timestamp = Math.floor(Date.now() / 1000);
+        const timestamp = Math.floor(Temporal.Now.instant().epochMilliseconds / 1000);
         const context = await playwright();
         const page = await context.newPage();
         await context.addCookies([
@@ -100,26 +99,24 @@ async function handler(ctx) {
                 },
             ]);
         }
-        await page.route('**/*', (route) => {
+        await page.route('**/*', async (route) => {
             const resourceType = route.request().resourceType();
-            if (resourceType === 'document' || resourceType === 'script') {
-                route.continue();
-            } else {
-                route.abort();
-            }
+            await (resourceType === 'document' || resourceType === 'script' ? route.continue() : route.abort());
         });
         try {
             await page.goto(link, { timeout: 30000, waitUntil: 'domcontentloaded' });
             const pageContent = await page.content();
             if (pageContent.includes('访客不能直接访问')) {
-                await new Promise((resolve) => setTimeout(resolve, 3000));
+                await new Promise((resolve) => {
+                    setTimeout(resolve, 3000);
+                });
             }
 
             const responseHtml = await page.evaluate(() => document.querySelector('html')?.getHTML() || '');
             const $ = load(responseHtml);
             return $;
         } finally {
-            context.close();
+            await context.close();
         }
     };
 
@@ -161,7 +158,7 @@ async function handler(ctx) {
             const description = formatContent(content.html());
             const postId = content.attr('id');
             const link = getPageUrl(tid, authorId, pageId, postId);
-            const pubDate = timezone(parseDate(post.find('.postInfo > span').first().text(), 'YYYY-MM-DD HH:mm'), 8);
+            const pubDate = parseDate(post.find('.postInfo > span').first().text(), 'YYYY-MM-DD HH:mm', 8);
 
             return {
                 title: load(description).text(),

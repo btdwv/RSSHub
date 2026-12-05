@@ -49,8 +49,8 @@ async function handler(ctx) {
         const page = await browser.newPage();
         // patchright 不支持 setRequestInterception，改用 page.route() 拦截请求
         // 只允许文档类型的请求通过，其他资源（如图片、CSS、JS等）都被阻止。提高爬取速度，减少不必要的资源加载
-        await page.route('**/*', (route) => {
-            route.request().resourceType() === 'document' ? route.continue() : route.abort();
+        await page.route('**/*', async (route) => {
+            await (route.request().resourceType() === 'document' ? route.continue() : route.abort());
         });
         if (useCfProxy && strProxyPwd !== '') {
             await browser.addCookies([
@@ -64,7 +64,7 @@ async function handler(ctx) {
         }
         await page.goto(strProxyPageUrl);
         const html = await page.evaluate(() => document.querySelector('body')?.getHTML() || '');
-        browser.close();
+        await browser.close();
         // 如果通过代理访问，需要进行解码
         const $ = load(useCfProxy ? decodeOriginalBody(html) : html);
         const bookUrls = $("div[class='correlationItem-txt'] > a");
